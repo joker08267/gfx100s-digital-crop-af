@@ -34,6 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CROP_SRC = ROOT / 'src' / 'digital_crop'
+SOFTGLOW_SRC = ROOT / 'src' / 'soft_glow'
 EYE_SRC = ROOT / 'src' / 'eye_search'
 R2_SRC = EYE_SRC / 'r2lite_v18'
 
@@ -98,6 +99,12 @@ POSTVIEW_BODY_LIMIT = 0x03EB92D0  # 1232 B free inside dead 0x03EB8970..0x03EB92
 POSTVIEW_HOOK_ADDR  = 0x022D0370
 POSTVIEW_HOOK_OLD   = 0xE3066C50  # movw r6, #0x6c50
 
+# --- V1.9.7 102MP Hardware Black Pro-Mist 1/2 (-4) & Soft Focus (-5) (GFX100S 2.13) ---
+SOFTGLOW_BODY_ADDR  = 0x03EB92E0
+SOFTGLOW_BODY_LIMIT = 0x03EB9C30  # 2384 B free inside dead 0x03EB92D4..0x03EB9C38
+SOFTGLOW_HOOK_ADDR  = 0x022A161C
+SOFTGLOW_HOOK_OLD   = 0xEB00634D  # bl #0x022BA358
+
 CROP_MODES = {
     'GRID_9_60MP':     dict(osd_frame=0, width=8960, height=6720, x2=2704, y2=2028, mp=60.21, zoom=1.3000, scale_q10=788),
     'GRID_24_40MP':    dict(osd_frame=3, width=7296, height=5472, x2=4368, y2=3276, mp=39.92, zoom=1.5965, scale_q10=641),
@@ -127,6 +134,11 @@ ALLOWED_CROP_RANGES = (
     (FN_ALLOW_ADDR,       FN_ALLOW_LIMIT),
     (POSTVIEW_BODY_ADDR,  POSTVIEW_BODY_LIMIT),
     (POSTVIEW_HOOK_ADDR,  POSTVIEW_HOOK_ADDR + 4),
+)
+
+ALLOWED_SOFTGLOW_RANGES = (
+    (SOFTGLOW_BODY_ADDR,  SOFTGLOW_BODY_LIMIT),
+    (SOFTGLOW_HOOK_ADDR,  SOFTGLOW_HOOK_ADDR + 4),
 )
 
 
@@ -515,12 +527,50 @@ SECTIONS {{
     )
 
 
+def patch_v197_softglow(clang: Path, t: Path, variant: bytearray, app: bytes) -> dict:
+    """Compile & inject V1.9.7 102MP Hardware Black Pro-Mist 1/2 (-4) & Soft Focus (-5)."""
+    _cc(clang, t, '-O2', '-marm', '-fno-stack-protector', '-fstack-usage', '-c', SOFTGLOW_SRC / 'clarity_softglow.c', '-o', 'clarity_softglow.o')
+    (t / 'clarity_softglow.ld').write_text(f'''
+clarity_synth_022ba358 = 0x022BA358;
+SECTIONS {{
+ .text {SOFTGLOW_BODY_ADDR:#x} : {{ *(.text.clarity_softglow_tramp) *(.text.clarity_softglow_body) *(.text*) *(.rodata*) }}
+ /DISCARD/ : {{ *(.ARM.exidx*) *(.comment*) *(.note*) }}
+ ASSERT(. <= {SOFTGLOW_BODY_LIMIT:#x}, "clarity_softglow over budget")
+}}''', encoding='utf-8')
+    _cc(clang, t, '-nostdlib', '-fuse-ld=lld', '-Wl,-T,clarity_softglow.ld', '-Wl,-e,clarity_softglow_tramp', 'clarity_softglow.o', '-o', 'clarity_softglow.elf')
+    with (t / 'clarity_softglow.elf').open('rb') as f:
+        e = ELFFile(f)
+        sg_symtab = list(e.get_section_by_name('.symtab').iter_symbols())
+        undefs = [s.name for s in sg_symtab if s.name and s['st_shndx'] == 'SHN_UNDEF']
+        assert not undefs, f'Unexpected undefined symbols in clarity_softglow: {undefs}'
+        sg_syms = {s.name: int(s['st_value']) for s in sg_symtab if s.name}
+        assert sg_syms['clarity_softglow_tramp'] == SOFTGLOW_BODY_ADDR
+        sg_code = e.get_section_by_name('.text').data()
+    assert len(sg_code) <= SOFTGLOW_BODY_LIMIT - SOFTGLOW_BODY_ADDR
+    assert struct.unpack_from('<I', app, SOFTGLOW_HOOK_ADDR)[0] == SOFTGLOW_HOOK_OLD
+    variant[SOFTGLOW_BODY_ADDR:SOFTGLOW_BODY_ADDR + len(sg_code)] = sg_code
+    struct.pack_into('<I', variant, SOFTGLOW_HOOK_ADDR, encode_bl(SOFTGLOW_HOOK_ADDR, SOFTGLOW_BODY_ADDR))
+    sg_su = (t / 'clarity_softglow.su').read_text(encoding='utf-8').strip().replace('\n', '; ')
+    return dict(
+        addr=hex(SOFTGLOW_BODY_ADDR),
+        size=len(sg_code),
+        budget=SOFTGLOW_BODY_LIMIT - SOFTGLOW_BODY_ADDR,
+        hook=hex(SOFTGLOW_HOOK_ADDR),
+        sha256=sha256_hex(sg_code),
+        stack=sg_su,
+        modes={
+            'clarity_-4': 'Black Pro-Mist 1/2 (crisp deep blacks, outward highlight halation)',
+            'clarity_-5': 'Classic Soft Focus (dreamy full-frame veil + luminous highlight glow)',
+        },
+    )
+
+
 def in_allowed_patch_ranges(offset: int) -> bool:
-    return any(lo <= offset < hi for lo, hi in (*ALLOWED_R2_RANGES, *ALLOWED_FACE_RANGES, *ALLOWED_CROP_RANGES))
+    return any(lo <= offset < hi for lo, hi in (*ALLOWED_R2_RANGES, *ALLOWED_FACE_RANGES, *ALLOWED_CROP_RANGES, *ALLOWED_SOFTGLOW_RANGES))
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description='Compile and apply R2 Lite V1.5 + V1.8-SidePose + V1.9.4 Digital Crop to a decoded GFX100S 2.13 v34 RAM image.')
+    ap = argparse.ArgumentParser(description='Compile and apply R2 Lite V1.5 + V1.8-SidePose + V1.9.4 Digital Crop + V1.9.7 Soft Glow to a decoded GFX100S 2.13 v34 RAM image.')
     ap.add_argument('--input-bin', required=True, type=Path, help='Decoded GFX100S 2.13 v34 application RAM image')
     ap.add_argument('--output-bin', required=True, type=Path, help='Output patched application RAM image')
     ap.add_argument('--clang', default=None, help='Path to ARMv7 clang (or set CLANG env var)')
@@ -528,6 +578,7 @@ def main() -> None:
     ap.add_argument('--skip-r2lite', action='store_true', help='Skip compiling & injecting R2 Lite V1.5')
     ap.add_argument('--skip-face', action='store_true', help='Skip V1.8-SidePose / Face HDR LUT patches')
     ap.add_argument('--skip-crop', action='store_true', help='Skip V1.9.4 Digital Crop patches')
+    ap.add_argument('--skip-softglow', action='store_true', help='Skip V1.9.7 Hardware Black Pro-Mist / Soft Focus patches')
     ap.add_argument('--report', type=Path, default=None, help='Optional JSON summary output path')
     args = ap.parse_args()
 
@@ -536,7 +587,7 @@ def main() -> None:
     variant = bytearray(app)
     report: dict = dict(input_sha256=sha256_hex(app))
 
-    with tempfile.TemporaryDirectory(prefix='gfx100s-v194-') as td:
+    with tempfile.TemporaryDirectory(prefix='gfx100s-v197-') as td:
         t = Path(td)
         if not args.skip_r2lite:
             report['r2lite_v15'] = patch_r2lite_v15(clang, t, variant, app, args.upstream_root)
@@ -544,6 +595,8 @@ def main() -> None:
             report['face_patches'] = patch_v18_face(variant, app)
         if not args.skip_crop:
             report['crop_patches'] = patch_v194_crop(clang, t, variant, app)
+        if not args.skip_softglow:
+            report['softglow_patches'] = patch_v197_softglow(clang, t, variant, app)
 
     outside = [i for i, (a, b) in enumerate(zip(app, variant)) if a != b and not in_allowed_patch_ranges(i)]
     assert not outside, f'Modified bytes outside allowed ranges: {[hex(x) for x in outside[:16]]}'

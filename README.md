@@ -1,16 +1,19 @@
-# FUJIFILM GFX100S · 机内三档数码裁切 & 人眼对焦增强（V1.9.4 + V1.8）
+# FUJIFILM GFX100S · 机内数码裁切 + 硬件黑柔/柔焦 + 人眼对焦增强（V1.9.7 + V1.8）
 
 [![CI](https://github.com/joker08267/gfx100s-digital-crop-af/actions/workflows/ci.yml/badge.svg)](https://github.com/joker08267/gfx100s-digital-crop-af/actions/workflows/ci.yml)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](LICENSE)
 
-适用于 **FUJIFILM GFX100S 原厂固件 2.13** 的非侵入式 **SD 卡软启动** 开源功能模块（基于 `v34` SD 启动框架），已在 GFX100S 实机验证通过，并已同步向上游提交 [xlxsui/gfx100s-firmware#5](https://github.com/xlxsui/gfx100s-firmware/pull/5)。
+适用于 **FUJIFILM GFX100S 原厂固件 2.13** 的非侵入式 **SD 卡软启动** 开源功能模块（基于 `v34` SD 启动框架），已在 GFX100S 实机验证通过，核心裁切与对焦成果亦已同步向上游提交 [xlxsui/gfx100s-firmware#5](https://github.com/xlxsui/gfx100s-firmware/pull/5)。
 
-> **Non-invasive SD-boot extension for Fujifilm GFX100S (firmware 2.13)**: adds 3-step in-camera Still JPEG Digital Crop (**60MP / 40MP / 24MP**) with live EVF/LCD framing box, 1-click Fn cycler, and hardware **0.5s Postview crop** (preserving full 102MP `.RAF` RAW), plus **V1.8-SidePose** face HDR/side-face unlock and **R2 Lite V1.5** eye-AF rescue. Never flashes internal camera firmware; eject the SD card to boot stock 2.13.
+> **Non-invasive SD-boot extension for Fujifilm GFX100S (firmware 2.13)**: adds (1) 3-step in-camera Still JPEG Digital Crop (**60MP / 40MP / 24MP**) with live EVF/LCD framing box, 1-click Fn cycler, and hardware **0.5s Postview crop**; (2) **V1.9.7 102MP hardware Black Pro-Mist 1/2 (`Clarity -4`) & Classic Soft Focus (`Clarity -5`)** via X-Processor 4 Clarity Vector DSP LUT remapping; and (3) **V1.8-SidePose** face HDR/side-face unlock + **R2 Lite V1.5** eye-AF rescue (`scale >= 40px`). Preserves full 102MP `.RAF` RAW & all Film Simulations; never flashes internal camera firmware.
 
 <p align="center">
-  <img src="docs/images/01-cover.jpg" width="32%" alt="GFX100S 数码裁切与人眼对焦封面" />
-  <img src="docs/images/02-digital-crop.jpg" width="32%" alt="机内三档数码裁切功能详解" />
-  <img src="docs/images/03-eye-af-credits.jpg" width="32%" alt="人像对焦升级与开源致谢" />
+  <img src="docs/images/04-softglow-compare.jpg" width="48%" alt="V1.9.7 机内 1 亿像素硬件黑柔与经典柔焦实拍" />
+  <img src="docs/images/01-cover.jpg" width="48%" alt="GFX100S 数码裁切与人眼对焦封面" />
+</p>
+<p align="center">
+  <img src="docs/images/02-digital-crop.jpg" width="48%" alt="机内三档数码裁切功能详解" />
+  <img src="docs/images/03-eye-af-credits.jpg" width="48%" alt="人像对焦升级与开源致谢" />
 </p>
 
 ---
@@ -30,7 +33,17 @@
 - **0.5 秒 / 1.5 秒拍后回放硬件裁切**（`src/digital_crop/crop_postview.c`）：在拍后回放送显前（`0x022D0370`）以系统规范锁序调用富士原厂 **Display RSZ 2 号引擎（`0x022A0B1C`）** 居中裁切回写，拍后 0.5 秒回放直接与取景框线、成片 JPG 视野一致。
 - **原厂模式安全隔离**：开启相机原厂 **35mm 格式模式** 或切换至 **视频模式** 时，裁切逻辑、框线、一键 Fn 与拍后回放钩子均自动旁路。
 
-### 2. V1.8-SidePose 侧脸／抗大光比与 R2 Lite V1.5 眼部补搜
+### 2. V1.9.7 机内一亿像素硬件黑柔 1/2（`-4`）& 经典柔焦（`-5`）
+- **为什么不用 `Adv. Filter` 柔焦？**：反汇编审计确认 GFX100S 2.13 内部 `Adv. Filter -> Soft Focus` 的底层像素核心（`0x022B5570` / `0x022B5638`）已被富士编译为空桩（`return 1;`），而 **清晰度（Clarity）引擎** 100% 完整，独占 `pool 0x53`（768 MB）102MP 多尺度模糊金字塔（最小层 `192×144` = `1/64` 尺度，天然匹配光学柔光镜光晕半径）与 X-Processor 4 向量 DSP（`0x011E2550`）。
+- **单指令无损挂钩**（`src/soft_glow/clarity_softglow.c`，仅替换 `0x022A161C` 单条 `BL`）：在向量 DSP 执行前重塑 256 字节有符号亮度权重 LUT，自动继承真机 EEPROM 极性与基准缩放并安全限幅在 `[-124, +124]`：
+  | 相机「清晰度」档位 | 改造后效果 | 特点与适用场景 |
+  |---|---|---|
+  | **`-3 ~ +5`** | 原厂清晰度（逐字节不变） | 日常使用完全不受影响 |
+  | **`-4`** | **黑柔 1/2（Black Pro-Mist 1/2）** | 深暗部（`Y=0..24`）锁紧在 `0.00×..0.22×` 保持黑位通透不发灰；中灰放行光晕（`1.06×..1.94×`）；高光强化至 `2.81×` 电影感溢光 |
+  | **`-5`** | **经典柔焦（Soft Focus）** | 全画面 `1.00×..2.00×` 奶油柔焦氛围 + 高光 `3.00×` 梦幻弥散，风格致敬富士柔焦滤镜 |
+- **全管线无缝兼容**：位于 `RAW 保存 (0x17) → 胶片模拟 (0x10) → Clarity (0x59..0x66) → 数码裁切 (0x1a) → 0.5s 拍后回放 (0x24)` 黄金位置——**完整保留 1 亿像素 `.RAF` RAW、支持全部胶片模拟、兼容 60/40/24MP 数码裁切与机内 `RAW 转换`**！（注：与原厂清晰度一致，需处于单张拍摄 `S` 模式；可长按 `Q` 键把 `清晰度` 放入快捷菜单或绑定至 `C1～C6`）。
+
+### 3. V1.8-SidePose 侧脸／抗大光比与 R2 Lite V1.5 眼部补搜
 - **4 象限全天候人脸检测 Gamma LUT**：保留原厂 `tone=1/2` 暗部提亮曲线，针对高光溢出与逆光大光比重塑 `tone=3/4` 曲线并优化扫描优先级；
 - **侧脸姿态解锁**：解锁 `sample_face` 采样限制与 4 条 ARM32 侧脸姿态角约束指令，改善转头与侧脸丢框；
 - **R2 Lite V1.5 轻量级眼部补搜**（`src/eye_search/r2lite_v18/`）：约 `11.2 KiB` INT8 量化 CNN，在 X-Processor 4 上单次前向约 `12.5 ms`，支持全部 12 个滚转角与近距大脸，仅在原厂搜眼漏检时经原生 6px `verify()` 复核后补回眼点。
@@ -56,7 +69,9 @@
 │   │   ├── crop_osd.c          # EVF / LCD 四组 OSD 居中裁切框线绘制器 (0x03EB8980)
 │   │   ├── crop_fn.S           # 「景深预览」一键 Fn 循环切换器 (0x020DF2BC)
 │   │   └── crop_postview.c     # Display RSZ #2 0.5s 拍后回放硬件裁切 (0x022D0370 -> 0x03EB8E00)
-│   └── eye_search/r2lite_v18/  # V1.8 R2 Lite V1.5 轻量 INT8 眼部补搜源码与权重
+│   ├── soft_glow/              # V1.9.7 机内 1 亿像素硬件黑柔 1/2 (-4) & 经典柔焦 (-5)
+│   │   └── clarity_softglow.c  # recfClarityStill 256B LUT 重塑钩子 (0x022A161C -> 0x03EB92E0)
+│   └── eye_search/r2lite_v18/  # V1.8 R2 Lite V1.5 轻量 INT8 眼部补搜源码与权重 (scale >= 40px)
 ├── scripts/digital_crop/
 │   ├── patch_v194.py           # 可复现编译与补丁注入脚本（含白名单字节范围校验）
 │   └── verify_v194.py          # Unicorn ARM32 指令级全量仿真验证套件

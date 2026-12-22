@@ -67,11 +67,35 @@ class DigitalCropAndV18Tests(unittest.TestCase):
             self.assertTrue(all(a <= b for a, b in zip(lut, lut[1:])))
 
     def test_allowed_patch_ranges_disjoint_and_valid(self):
-        ranges = sorted((*pv.ALLOWED_R2_RANGES, *pv.ALLOWED_FACE_RANGES, *pv.ALLOWED_CROP_RANGES))
+        ranges = sorted((*pv.ALLOWED_R2_RANGES, *pv.ALLOWED_FACE_RANGES, *pv.ALLOWED_CROP_RANGES, *pv.ALLOWED_SOFTGLOW_RANGES))
         for lo, hi in ranges:
             self.assertLess(lo, hi)
         for (_, prev_hi), (lo, _) in zip(ranges, ranges[1:]):
             self.assertLessEqual(prev_hi, lo, f'Overlapping patch range around {lo:#x}')
+
+    def test_v197_softglow_hook_and_curves(self):
+        import re
+        # Verify BL from 0x022A161C -> 0x03EB92E0 and tail B from 0x03EB92F0 -> 0x022BA358 fit ARM32 +/-32 MiB range
+        bl_word = pv.encode_bl(pv.SOFTGLOW_HOOK_ADDR, pv.SOFTGLOW_BODY_ADDR)
+        self.assertEqual(bl_word & 0xFF000000, 0xEB000000)
+        b_word = pv.encode_b(pv.SOFTGLOW_BODY_ADDR + 16, 0x022BA358)
+        self.assertEqual(b_word & 0xFF000000, 0xEA000000)
+
+        src = (ROOT / 'src' / 'soft_glow' / 'clarity_softglow.c').read_text(encoding='utf-8')
+        for name in ('CURVE_BLACK_MIST_Q6', 'CURVE_SOFT_FOCUS_Q6'):
+            m = re.search(rf'{name}\[256\]\s*=\s*\{{([^}}]+)\}}', src)
+            self.assertIsNotNone(m, f'Missing {name}')
+            vals = [int(x) for x in re.findall(r'(\d+)u', m.group(1))]
+            self.assertEqual(len(vals), 256)
+            self.assertEqual(vals[0], 0)
+            self.assertTrue(all(0 <= v <= 255 for v in vals))
+            if name == 'CURVE_BLACK_MIST_Q6':
+                self.assertLessEqual(vals[24], 16, 'Black Pro-Mist 1/2 must anchor deep shadows')
+                self.assertGreaterEqual(vals[112], 90, 'Black Pro-Mist 1/2 must allow midtone halation bleed')
+                self.assertGreaterEqual(vals[232], 175, 'Black Pro-Mist 1/2 must bloom highlights strongly')
+            else:
+                self.assertGreaterEqual(vals[136], 125, 'Soft Focus must provide dreamy midtone veil')
+                self.assertGreaterEqual(vals[236], 190, 'Soft Focus must bloom highlights strongly')
 
     def test_sources_present_and_portable(self):
         required = (
@@ -79,6 +103,7 @@ class DigitalCropAndV18Tests(unittest.TestCase):
             ROOT / 'src' / 'digital_crop' / 'crop_osd.c',
             ROOT / 'src' / 'digital_crop' / 'crop_fn.S',
             ROOT / 'src' / 'digital_crop' / 'crop_postview.c',
+            ROOT / 'src' / 'soft_glow' / 'clarity_softglow.c',
             ROOT / 'src' / 'eye_search' / 'r2lite_v18' / 'advisory.c',
             ROOT / 'src' / 'eye_search' / 'r2lite_v18' / 'd342_public.h',
             ROOT / 'src' / 'eye_search' / 'r2lite_v18' / 'd342_retry.h',
