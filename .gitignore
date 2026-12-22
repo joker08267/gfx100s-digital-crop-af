@@ -1,0 +1,14 @@
+# Build artifacts & proprietary firmware binaries (never commit!)
+*.BIN
+*.bin
+*.DAT
+*.dat
+*.o
+*.elf
+*.su
+*.zip
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
